@@ -563,6 +563,21 @@ def test_validate_local_bash_command_paths_blocks_host_paths() -> None:
         validate_local_bash_command_paths("cat /etc/passwd", _THREAD_DATA)
 
 
+def test_validate_local_bash_command_paths_guides_recovery_from_blocked_host_path() -> None:
+    with pytest.raises(PermissionError) as exc_info:
+        validate_local_bash_command_paths("cat /etc/os-release", _THREAD_DATA)
+
+    message = str(exc_info.value)
+    assert "command-only probes" in message
+    assert "do not repeat the rejected path" in message
+
+
+def test_validate_local_bash_command_paths_allows_command_only_os_probes() -> None:
+    validate_local_bash_command_paths("uname -s", _THREAD_DATA)
+    validate_local_bash_command_paths("uname -a", _THREAD_DATA)
+    validate_local_bash_command_paths("sw_vers", _THREAD_DATA)
+
+
 def test_validate_local_bash_command_paths_allows_https_urls() -> None:
     """URLs like https://github.com/... must not be flagged as unsafe absolute paths."""
     validate_local_bash_command_paths(
@@ -770,6 +785,35 @@ def test_bash_tool_rejects_host_bash_when_local_sandbox_default(monkeypatch) -> 
     )
 
     assert "Host bash execution is disabled" in result
+
+
+def test_bash_tool_description_guides_local_environment_detection_and_recovery() -> None:
+    description = bash_tool.description
+
+    assert "inspect it with this tool instead of guessing" in description
+    assert "`uname -s`" in description
+    assert "`sw_vers`" in description
+    assert "`uname -a`" in description
+    assert "Do not repeat the rejected command" in description
+    assert "explain the restriction" in description
+
+
+def test_bash_tool_guides_recovery_after_host_path_rejection(monkeypatch) -> None:
+    runtime = SimpleNamespace(
+        state={"sandbox": {"sandbox_id": "local"}, "thread_data": _THREAD_DATA.copy()},
+        context={"thread_id": "thread-1"},
+    )
+    monkeypatch.setattr(
+        "deerflow.sandbox.tools.ensure_sandbox_initialized",
+        lambda runtime: SimpleNamespace(execute_command=lambda command: pytest.fail("unsafe command should not execute")),
+    )
+    monkeypatch.setattr("deerflow.sandbox.tools.ensure_thread_directories_exist", lambda runtime: None)
+    monkeypatch.setattr("deerflow.sandbox.tools.is_host_bash_allowed", lambda: True)
+
+    result = bash_tool.func(runtime=runtime, description="detect the OS", command="cat /etc/os-release")
+
+    assert "command-only probes" in result
+    assert "do not repeat the rejected path" in result
 
 
 def test_bash_tool_blocks_relative_traversal_before_host_execution(monkeypatch) -> None:
