@@ -670,6 +670,24 @@ DeerFlow 不只是“会说它能做”，它是真的有一台自己的“电�
 └── outputs/          ← 最终交付物
 ```
 
+在 Windows 的受信任本地模式下，`sandbox.mounts[].host_path` 的主机路径也
+可以直接出现在聊天请求和工具参数中。例如将 `C:/Users/lichen` 映射到
+`/root` 后，`C:\\Users\\lichen\\config.tfx-dms`、`C:/Users/lichen/config.tfx-dms`
+和 `/c/Users/lichen/config.tfx-dms` 都会先被授权并转换为 `/root` 路径。
+未配置的主机路径仍会被拒绝。设置 `allow_host_bash: true` 后，Windows
+LocalSandbox 还会提供 `run_host_program`，用于运行 `.exe`、`.cmd`/`.bat` 和
+`.ps1`，但这些程序实际运行在 Gateway 主机上，不具备容器隔离能力；AIO
+或其他远程沙盒不会提供该工具。
+
+`run_host_program` 的超时必须为正数，并且不会超过
+`sandbox.bash_command_timeout`（默认 600 秒）。挂载的 `container_path` 必须
+保持为 POSIX 虚拟路径；像 `C:/projects` 这样的盘符前缀路径在所有系统都会被拒绝，
+而 `/c/projects` 这样的单字母 POSIX 根目录只在 Windows 配置校验时拒绝。
+主机路径别名仅适用于 Windows；POSIX 本地部署仍应在工具参数中使用配置的虚拟路径。
+修改沙盒挂载后需要重启 Gateway，以保持授权结果与沙盒路径映射一致。
+对于 `.cmd`/`.bat` 程序路径和参数，Windows 包装器会拒绝 `%`、`^`、引号和
+控制字符，因为 `cmd.exe` 会在启动前展开或解释这些字符；其他 shell 元字符会被加引号。
+
 ### Context Engineering
 
 **隔离的 Sub-Agent Context**：每个 sub-agent 都在自己独立的上下文里运行。它看不到主 agent 的上下文，也看不到其他 sub-agents 的上下文。这样做的目的很直接，就是让它只聚焦当前任务，不被无关信息干扰。
