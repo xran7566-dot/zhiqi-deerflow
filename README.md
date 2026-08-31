@@ -1,3 +1,26 @@
+# 智企-多智能体工作流
+
+> 本仓库是适合 Codex / Work Buddy 安装的智企发布版。它是集沙箱、长期记忆、子智能体、可扩展 Skill、多模型接入和任务编排于一体的完整 Agent 系统。
+>
+> Skill 安装：
+>
+> ```bash
+> npx skills add xran7566-dot/zhiqi-deerflow --skill zhiqi-deerflow
+> ```
+>
+> 完整系统运行：
+>
+> ```bash
+> git clone https://github.com/xran7566-dot/zhiqi-deerflow.git
+> cd zhiqi-deerflow
+> make setup
+> make doctor
+> ```
+>
+> 为保证完整软件、配置及第三方扩展兼容，底层保留 `deerflow` 包名和协议标识；用户界面与 Skill 入口统一为“智企-多智能体工作流”。原项目 MIT 版权和许可完整保留。
+
+---
+
 # 🦌 DeerFlow - 2.0
 
 English | [中文](./README_zh.md) | [日本語](./README_ja.md) | [Français](./README_fr.md) | [Русский](./README_ru.md)
