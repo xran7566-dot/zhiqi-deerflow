@@ -1356,9 +1356,9 @@ async def run_agent(
         await bridge.publish_end(run_id)
         asyncio.create_task(bridge.cleanup(run_id, delay=60))
         # Evict the terminal record from the in-memory registries after a
-        # bounded grace period. No-op without a durable store: memory-only
-        # mode keeps serving history from these registries (see
-        # RunManager.schedule_cleanup).
+        # bounded grace period. Only a store-less manager skips this (see
+        # RunManager.schedule_cleanup); the Gateway always wires a store, so
+        # eviction runs in every deployment including the memory backend.
         run_manager.schedule_cleanup(run_id)
 
         if deferred_stop_interrupt is not None:
