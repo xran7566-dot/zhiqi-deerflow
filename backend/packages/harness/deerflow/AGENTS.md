@@ -1,29 +1,39 @@
 ### Request Trace Context (`packages/harness/deerflow/trace_context.py`)
 
-Request trace correlation is controlled by `logging.enhance.enabled` at **both** entry points, gated through the shared helper `deerflow.config.app_config.is_trace_correlation_enabled` so the Gateway and embedded paths cannot drift:
+DeerFlow's request-level correlation id — the `X-Trace-Id` header and the `deerflow_trace_id` key. Distinct from Langfuse's native trace id, from `run_id`, and from the short subagent `trace_id` log label.
 
-- **Gateway HTTP**: `app.gateway.trace_middleware.TraceMiddleware` binds one request-level trace id per HTTP request, inheriting inbound `X-Trace-Id` when present or generating a new id otherwise. A **valid** inbound header also marks the request so `runtime/runs/worker.py` prefers that id over `config.metadata.deerflow_trace_id`, keeping logs, response headers, Langfuse, and runtime context aligned when callers send both. The middleware writes the final value to every HTTP response at `http.response.start`, which covers SSE / streaming responses without consuming the body.
-- **Embedded / TUI / CLI**: `DeerFlowClient.stream()` mints (or inherits) a request-level trace id per turn only when the flag is on. When it is off, no fresh id is minted — a caller that explicitly wraps `stream()` in `request_trace_context(...)` still opts in, because the downstream `get_current_trace_id()` read propagates that value into Langfuse metadata regardless of the flag. Because `stream()` is a sync generator (which shares the caller's context), the id binding is set/reset around each `next()` step rather than around `yield from`: this keeps LangGraph node execution and its log records inside the binding, while returning control to the caller with the ContextVar restored — avoids cross-request leak between yields and `ValueError: <Token> was created in a different Context` on GC-driven close of an abandoned generator (regression pinned by `tests/test_client_langfuse_metadata.py::test_stream_does_not_leak_trace_id_to_caller_context_between_yields` and `::test_stream_abandoned_generator_close_does_not_raise_cross_context`).
+**The ContextVar is the only source.** Every path that reaches a run binds one first, so downstream code treats the id as a plain `str` with no `if trace_id:` guards.
 
-The same ContextVar value is injected into enhanced log records as `trace_id` and into Langfuse metadata as `deerflow_trace_id`.
+| Entry point | Bound by |
+|---|---|
+| Gateway HTTP request | `app.gateway.trace_middleware.TraceMiddleware` |
+| Scheduled occurrence | `ScheduledTaskService._attempt_queued_run` → `launch_scheduled_thread_run` |
+| MCP task notification run | `services.launch_mcp_task_notification_run` |
+| IM channel inbound message | `app.channels.manager.ChannelManager._worker_loop` |
+| Embedded / TUI / CLI turn | `DeerFlowClient.stream()` |
 
-`logging` is registered as a **restart-required** field
-(`STARTUP_ONLY_FIELDS["logging"]`): `configure_logging()` installs the trace-context
-filter and enhanced formatter on root handlers only during app.py lifespan startup,
-and `TraceMiddleware` captures `logging.enhance.enabled` once when the FastAPI app
-is constructed (via `resolve_trace_enabled(get_app_config())` in `create_app()`,
-itself a thin alias for `is_trace_correlation_enabled`). This keeps the response
-`X-Trace-Id` header, log `trace_id` fields, and Langfuse `deerflow_trace_id`
-coherent — a runtime `config.yaml` edit to `logging.enhance.*` needs a Gateway
-restart to take effect. The `deerflow_trace_id` chain inherits this guarantee
-transitively because every injection point ultimately reads the same
-`trace_context` ContextVar that the middleware alone populates. `DeerFlowClient`
-reads its own `self._app_config` snapshot (captured at `__init__`) through the
-same helper for the embedded gate.
+Only the first is HTTP; the rest run outside ASGI, so the binding cannot live in middleware alone. Each scopes **one unit of work**, never a poller loop — worker tasks are reused, and a leaked binding would tag every later occurrence with the first one's id. Layered scheduled bindings agree because `ensure_trace_context` inherits, which also keeps a manual trigger inside a Gateway request on that request's trace.
 
-`deerflow_trace_id` is a DeerFlow correlation metadata key, not Langfuse's native
-trace id and not a DeerFlow `run_id`. Keep the existing subagent `trace_id` field
-separate: that short id is still only for subagent execution logs/status.
+**Everything else that carries the id is a derived output, never read back as an input.** `worker._bind_trace_id` stamps the runtime context and `config["metadata"]`; `services.start_run` stamps the run record; a `deerflow_trace_id` the caller sent in `body.metadata` or `body.config.context` is replaced, not honoured — honouring it would let the persisted run disagree with the header and the logs. `_SERVER_OWNED_RUNTIME_CONTEXT_KEYS` enforces the rule on the embedded path (no Gateway `__`-prefix filter there), `redact_config_secrets` drops the key from the persisted request echo (`runs.kwargs_json`), and `build_run_config` merges metadata onto a copy so the stamp cannot reach `body.config`. Callers pin an id with the `X-Trace-Id` header.
+
+One accepted divergence: a crash-recovered scheduled launch reuses its run via the idempotency key and `start_run` returns early without restamping — the record keeps the first attempt's id while the retry's logs carry a fresh one. Crash-recovery-window only; restamping would rewrite an existing persisted record. Not a bug.
+
+Thread metadata deliberately omits the key — a thread spans many runs.
+
+**Do not open-code fallback chains.** Two helpers own the resolution order:
+
+- `resolve_trace_id(*carriers)` — first usable carrier, else the ambient id. Use where the id travels as data (`runtime.context[DEERFLOW_TRACE_METADATA_KEY]`); ContextVars do not survive a bare thread hop.
+- `ensure_trace_context(trace_id)` — reuse the surrounding scope, else start a self-contained one. Use at boundary crossings (`SubagentExecutor._aexecute`, the memory manager's `trace_context_manager` hook) and at non-HTTP entry points; with no argument it mints a scoped id.
+
+`request_trace_context` is the HTTP counterpart and deliberately does **not** inherit: a crafted header must not silently fall back to the previous request's id.
+
+`get_current_trace_id()` stays nullable for one caller — the logging filter (must neither mutate nor fabricate; renders pre-entry-point records as `trace_id=-`); everything else uses `ensure_trace_id()` or `resolve_trace_id()`.
+
+`DeerFlowClient.stream()` binds per `next()` step, never across a `yield`: a sync generator shares the caller's context, so a scope held across yields would leak the id to the caller and risk cross-context `Token` errors on GC of an abandoned generator (pinned in `tests/test_client_langfuse_metadata.py`).
+
+`logging.enhance.enabled` gates **log output only** (`trace_id` field presence and format); it does not gate the id, the header, or the run metadata, so `TraceMiddleware` reads no `AppConfig`; `logging` stays restart-required (`STARTUP_ONLY_FIELDS["logging"]`). `X-Trace-Id` is in `CORS_EXPOSED_HEADERS` (not safelisted; split-origin clients could not read it otherwise). Unhandled-exception 500s keep the header: `ServerErrorMiddleware` emits outside user middleware, so `TraceMiddleware` sends its own plain 500 before re-raising, leaving mid-stream failures to propagate unchanged.
+
+Tests: `tests/test_trace_context.py`, `tests/test_trace_middleware.py` (CORS, 500 fallback), `tests/test_trace_entry_points.py`, `tests/test_gateway_services.py` (stamping, kwargs echo), `tests/test_run_metadata_secret_safety.py`, plus the Langfuse suites in `tracing/AGENTS.md`.
 
 ### Browser Progress Screenshots (`community/browser_automation/`)
 
