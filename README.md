@@ -407,6 +407,22 @@ is opt-in: it fails fast when `frontend/.next` has no completed build.
 
 Gateway owns `/api/langgraph/*` and translates those public LangGraph-compatible paths to its native `/api/*` routers behind nginx.
 
+With Gateway authentication enabled, the Web UI also persists an allowlisted
+set of user-level display and model defaults through the owner-scoped
+`/api/user-preferences` API. An existing server record is authoritative at
+sign-in; otherwise DeerFlow imports the browser's valid local base settings
+once. Local storage remains the offline fallback. Thread overrides, browser
+notification permission/system state, workspace data, and credentials stay
+local and are never accepted by this API. Auth-disabled deployments keep the
+original local-only settings behavior. Authenticated fallback caches are keyed
+by account, and cross-tab synchronization forwards only leaves changed by a
+local action so an older cache snapshot cannot clear newer server values. A
+schema-invalid stored record is exposed as absent and repaired by the next
+complete settings import. On browsers with cross-tab Web Locks, only one
+authenticated account can claim the old unscoped cache; without that lock,
+DeerFlow still reads existing server settings but skips ambiguous legacy import
+and preference writes.
+
 #### LangGraph Studio (Optional)
 
 The default `make dev` topology uses DeerFlow's Gateway-embedded runtime and

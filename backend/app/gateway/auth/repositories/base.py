@@ -1,6 +1,7 @@
 """User repository interface for abstracting database operations."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 
 from app.gateway.auth.models import User
 
@@ -13,6 +14,18 @@ class UserNotFoundError(LookupError):
     while specific call sites can pin to this class to distinguish
     "concurrent delete during update" from other lookups.
     """
+
+
+class UserPreferencesNotInitializedError(LookupError):
+    """Raised when a partial preference update precedes initialization."""
+
+
+class UserPreferencesInvalidError(LookupError):
+    """Raised when a stored preference record fails the public schema."""
+
+
+class UserPreferencesWriteConflict(RuntimeError):
+    """Raised after bounded optimistic preference-update retries fail."""
 
 
 class UserRepository(ABC):
@@ -104,4 +117,31 @@ class UserRepository(ABC):
         Returns:
             User if found, None otherwise
         """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_user_preferences(self, user_id: str) -> tuple[object | None, int]:
+        """Return the user's persisted UI preferences and revision."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def initialize_user_preferences(
+        self,
+        user_id: str,
+        settings: dict,
+        *,
+        existing_is_valid: Callable[[object], bool] | None = None,
+    ) -> tuple[dict, int]:
+        """Persist settings when absent, or repair a schema-invalid record."""
+        raise NotImplementedError
+
+    @abstractmethod
+    async def merge_user_preferences(
+        self,
+        user_id: str,
+        patch: dict,
+        *,
+        current_is_valid: Callable[[object], bool] | None = None,
+    ) -> tuple[dict, int]:
+        """Atomically deep-merge a validated partial preference update."""
         raise NotImplementedError
